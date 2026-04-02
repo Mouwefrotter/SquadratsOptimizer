@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Squadrats Planner - Search & Export</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src='https://api.mapbox.com/mapbox.js/plugins/leaflet-omnivore/v0.3.1/leaflet-omnivore.min.js'></script>
+    <style>
+        body { display: flex; font-family: sans-serif; margin: 0; height: 100vh; }
+        #map { flex: 3; height: 100%; cursor: crosshair; }
+        #sidebar { flex: 1; padding: 20px; overflow-y: auto; background: #f4f4f4; border-left: 2px solid #ccc; display: flex; flex-direction: column; }
+        .controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+        .btn-row { display: flex; gap: 5px; }
+        button { flex: 1; padding: 10px; cursor: pointer; border: 1px solid #ccc; border-radius: 4px; font-weight: bold; background: #fff; }
+        #export-btn { background-color: #2ecc71; color: white; border: none; }
+        #search-btn { background-color: #3498db; color: white; border: none; }
+        .tile-card { background: white; margin-bottom: 8px; padding: 10px; border-radius: 4px; border: 1px solid #ddd; font-family: monospace; }
+        .grid-label { color: #e74c3c; font-weight: bold; font-size: 11px; pointer-events: none; opacity: 0.5; }
+        input { padding: 10px; border: 1px solid #ccc; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+    <div id="sidebar">
+        <h3>Squadrats Planner</h3>
+        <p style="font-size: 12px; color: #666;">Orange = Visited (KML)<br>Green = Planned (Click to toggle)</p>
+        <p id="status-msg" style="font-size: 12px; color: #666; margin-top: 0;">
+            Tip: open this page via http://localhost (not file://) so map tiles and KML can load.
+        </p>
+        <div class="controls">
+            <input type="text" id="search-input" placeholder="City name or Lat, Lng" onkeydown="if(event.key==='Enter') searchLocation()">
+            <button id="search-btn" onclick="searchLocation()">Search & Jump</button>
+            <div class="btn-row">
+                <button id="export-btn" onclick="exportToCSV()">Export CSV</button>
+                <button onclick="clearAll()">Clear All</button>
+            </div>
+        </div>
+        <div id="tile-list"></div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        var map = L.map('map').setView([50.9077, 4.6689], 11);
+        var tileLayers = {}; 
+        var tileData = []; 
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        // --- 1. SQUADRAT GRID LAYER ---
+        var SquadratGrid = L.GridLayer.extend({
+            createTile: function (coords) {
+                var tile = document.createElement('div');
+                // Only show grid if zoomed in
+                if (coords.z >= 13) {
+                    tile.style.outline = '1px solid rgba(0, 0, 0, 0.15)';
+                    if (coords.z === 14) {
+                        tile.innerHTML = `<span class="grid-label">${coords.x},${coords.y}</span>`;
+                    }
+                }
+                return tile;
+            }
+        });
+        new SquadratGrid().addTo(map);
+
+        // --- 2. LOAD VISITED SQUADRATS (KML) ---
+        var kmlStyle = {
+            color: "#ff6600", // Orange for visited
+            weight: 2,
+            fillColor: "#ff6600",
+            fillOpacity: 0.2,
+            interactive: false // Clicks go through the KML to the map
+        };
+
+        var statusEl = document.getElementById('status-msg');
+
+        // Note: Run this via localhost to avoid CORS/referer issues.
+        var visitedLayer = omnivore.kml('squadrats-tiles.kml', null, L.geoJson(null, {style: kmlStyle}))
+            .on('ready', function() {
+                statusEl.textContent = 'Visited KML loaded.';
+                statusEl.style.color = '#2e7d32';
+            })
+            .on('error', function(e) {
+                statusEl.textContent = 'KML failed to load. Start a local server in my_data and open via http://localhost:8000.';
+                statusEl.style.color = '#c62828';
+                console.error('KML load error:', e);
+            })
+            .addTo(map);
+
+        // --- 3. PLANNER LOGIC (CLICKING) ---
+        map.on('click', function(e) {
+            var coords = getTileNumbers(e.latlng.lat, e.latlng.lng, 14);
+            var key = `${coords.x}_${coords.y}`;
+
+            if (tileLayers[key]) {
+                map.removeLayer(tileLayers[key]);
+                delete tileLayers[key];
+                tileData = tileData.filter(t => `${t.x}_${t.y}` !== key);
+            } else {
+                var rect = L.rectangle(getTileBounds(coords.x, coords.y, 14), {
+                    color: "#2ecc71", // Green for planned
+                    weight: 2, 
+                    fillOpacity: 0.5
+                }).addTo(map);
+                tileLayers[key] = rect;
+                tileData.push(coords);
+            }
+            renderList();
+        });
+
+        // --- UTILITY FUNCTIONS ---
+        async function searchLocation() {
+            var query = document.getElementById('search-input').value;
+            if (!query) return;
+            var parts = query.split(',');
+            if (parts.length === 2 && !isNaN(parseFloat(parts[0]))) {
+                map.flyTo([parseFloat(parts[0]), parseFloat(parts[1])], 14);
+                return;
+            }
+            try {
+                const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}`);
+                const data = await response.json();
+                if (data.length > 0) {
+                    map.flyTo([data[0].lat, data[0].lon], 14);
+                } else { alert("Location not found."); }
+            } catch (error) { console.error("Search failed", error); }
+        }
+
+        function renderList() {
+            const list = document.getElementById('tile-list');
+            tileData.sort((a,b) => a.x - b.x || a.y - b.y);
+            list.innerHTML = tileData.map(t => `<div class="tile-card">X: ${t.x}, Y: ${t.y}</div>`).join('');
+        }
+
+        function exportToCSV() {
+            if (tileData.length === 0) return alert("No tiles selected!");
+            let csvContent = "data:text/csv;charset=utf-8,Tile_X,Tile_Y\n" + 
+                             tileData.map(t => `${t.x},${t.y}`).join("\n");
+            var link = document.createElement("a");
+            link.setAttribute("href", encodeURI(csvContent));
+            link.setAttribute("download", "squadrats_plan.csv");
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        function clearAll() {
+            Object.values(tileLayers).forEach(layer => map.removeLayer(layer));
+            tileLayers = {};
+            tileData = [];
+            renderList();
+        }
+
+        function getTileNumbers(lat, lng, zoom) {
+            var x = Math.floor((lng + 180) / 360 * Math.pow(2, zoom));
+            var y = Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, zoom));
+            return {x: x, y: y};
+        }
+
+        function getTileBounds(x, y, zoom) {
+            function f(x, z) { return x / Math.pow(2, z) * 360 - 180; }
+            function g(y, z) {
+                var n = Math.PI - 2 * Math.PI * y / Math.pow(2, z);
+                return (180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))));
+            }
+            return [[g(y+1, zoom), f(x, zoom)], [g(y, zoom), f(x+1, zoom)]];
+        }
+    </script>
+</body>
+</html>

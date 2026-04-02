@@ -1,0 +1,22 @@
+services:
+  # The Routing Engine (Local OSRM)
+  osrm:
+    image: osrm/osrm-backend
+    volumes:
+      - ./map_data:/data
+    # Raise table limit so fewer batched calls; Python still chunks to avoid huge GET URLs.
+    command: osrm-routed --algorithm mld --max-table-size 512 /data/belgium-251224.osrm
+    ports:
+      - "5000:5000"
+
+  # Your Python Application
+  squadrat-app:
+    build: .
+    volumes:
+      - ./my_data:/app/my_data
+    depends_on:
+      - osrm
+    environment:
+      - OSRM_URL=http://osrm:5000
+      # Max coords per chunk (off-diagonal joins two chunks; keep 2×chunk <= --max-table-size)
+      - OSRM_TABLE_CHUNK=80

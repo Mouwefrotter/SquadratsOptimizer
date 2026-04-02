@@ -1,0 +1,24 @@
+# OSRM extract — too large for GitHub; users download separately (see README)
+map_data/
+
+
+# Personal / generated data (keep *.html in repo)
+my_data/**/*.kml
+my_data/**/*.csv
+my_data/**/*.gpx
+
+# Python
+__pycache__/
+*.py[cod]
+.Python
+*.egg-info/
+.venv/
+venv/
+.env
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
